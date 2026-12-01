@@ -1,8 +1,18 @@
 {
   "selected_model": "Lasso",
-  "mae_inr": 20.13862408252881,
-  "rmse_inr": 24.633435711229847,
-  "r2": 0.9930337233217941,
+  "best_parameters": {
+    "model__alpha": 1
+  },
+  "validation_rows": 378,
   "training_rows": 1508,
-  "validation_rows": 378
+  "selected_model_validation": {
+    "mae_inr": 19.989330548450685,
+    "rmse_inr": 24.540632558794226,
+    "r2": 0.9930861134680518
+  },
+  "dummy_baseline_validation": {
+    "mae_inr": 242.79351851851854,
+    "rmse_inr": 296.63796552109113,
+    "r2": -0.010192662626602678
+  }
 }
