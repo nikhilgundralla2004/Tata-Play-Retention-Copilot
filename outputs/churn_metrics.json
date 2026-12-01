@@ -1,56 +1,36 @@
 {
-  "selected_model": "LogisticRegression",
-  "best_parameters": {
-    "model__C": 0.1
-  },
-  "decision_threshold": 0.34,
-  "false_negative_cost_assumption_inr": 500.0,
-  "false_positive_cost_assumption_inr": 50.0,
+  "selected_model": "RandomForest",
+  "selected_threshold": 0.3,
+  "false_negative_cost_inr": 1200,
+  "false_positive_cost_inr": 300,
+  "training_rows": 1440,
+  "validation_rows": 480,
   "test_rows": 480,
-  "accuracy": 0.6604166666666667,
-  "precision": 0.3790322580645161,
-  "recall": 0.912621359223301,
-  "f1_score": 0.5356125356125356,
-  "roc_auc": 0.8653653009193684,
-  "pr_auc": 0.6868406959741551,
-  "balanced_accuracy": 0.7520666477814117,
-  "brier_score": 0.1589418555601173,
-  "test_business_cost_inr": 12200.0,
-  "confusion_matrix": [
-    [
-      223,
-      154
-    ],
-    [
-      9,
-      94
-    ]
-  ],
-  "classification_report": {
-    "0": {
-      "precision": 0.9612068965517241,
-      "recall": 0.5915119363395226,
-      "f1-score": 0.7323481116584565,
-      "support": 377.0
-    },
-    "1": {
-      "precision": 0.3790322580645161,
-      "recall": 0.912621359223301,
-      "f1-score": 0.5356125356125356,
-      "support": 103.0
-    },
-    "accuracy": 0.6604166666666667,
-    "macro avg": {
-      "precision": 0.6701195773081201,
-      "recall": 0.7520666477814117,
-      "f1-score": 0.6339803236354961,
-      "support": 480.0
-    },
-    "weighted avg": {
-      "precision": 0.8362819220430108,
-      "recall": 0.6604166666666667,
-      "f1-score": 0.6901319359652692,
-      "support": 480.0
-    }
-  }
+  "validation_metrics": {
+    "threshold": 0.3,
+    "tn": 308,
+    "fp": 69,
+    "fn": 27,
+    "tp": 76,
+    "accuracy": 0.8,
+    "precision": 0.5241379310344828,
+    "recall": 0.7378640776699029,
+    "f1": 0.6129032258064516,
+    "business_cost_inr": 53100
+  },
+  "test_metrics": {
+    "threshold": 0.3,
+    "tn": 310,
+    "fp": 67,
+    "fn": 29,
+    "tp": 74,
+    "accuracy": 0.8,
+    "precision": 0.524822695035461,
+    "recall": 0.7184466019417476,
+    "f1": 0.6065573770491803,
+    "business_cost_inr": 54900
+  },
+  "no_action_test_cost_inr": 123600,
+  "offer_all_test_cost_inr": 113100,
+  "test_probabilities_reload_verified": true
 }

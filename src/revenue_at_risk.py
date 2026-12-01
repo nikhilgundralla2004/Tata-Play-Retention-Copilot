@@ -1,186 +1,116 @@
 
-"""Part C: tune revenue models and calculate subscriber revenue at risk."""
+"""Part C: spend prediction, coefficient stability, and revenue at risk."""
 
 from pathlib import Path
-import json
+
 import joblib
 import numpy as np
 import pandas as pd
 
 from sklearn.compose import ColumnTransformer
-from sklearn.dummy import DummyRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LinearRegression, Ridge, Lasso
-from sklearn.metrics import (
-    mean_absolute_error,
-    mean_squared_error,
-    r2_score
-)
+from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import (
-    KFold,
     GridSearchCV,
+    KFold,
     cross_val_score,
-    train_test_split
+    train_test_split,
 )
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.preprocessing import StandardScaler
 
 
 ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "outputs"
 
 SUBS = ROOT / "data" / "clean" / "subscribers.csv"
 FEATURES = ROOT / "data" / "clean" / "churn_features.csv"
-SEGMENTS = ROOT / "outputs" / "segments.csv"
-CHURN_MODEL = ROOT / "outputs" / "churn_model.joblib"
-OUT = ROOT / "outputs"
+SEGMENTS = OUT / "segments.csv"
+CHURN_MODEL = OUT / "churn_model.joblib"
+CHURN_TEST = OUT / "test_scores.csv"
 
 SEED = 42
 
+SPEND_FEATURES = [
+    "monthly_recharge_inr",
+    "tenure_months",
+    "hours_watched_per_week",
+    "hd_hours_per_week",
+    "sports_hours_per_week",
+    "channels_watched",
+    "support_calls_90d",
+]
 
-def make_ohe():
-    """Create a version-compatible OneHotEncoder."""
-    try:
-        return OneHotEncoder(
-            handle_unknown="ignore",
-            sparse_output=False
-        )
-    except TypeError:
-        return OneHotEncoder(
-            handle_unknown="ignore",
-            sparse=False
-        )
+ALPHAS = [
+    0.001, 0.01, 0.1, 0.5, 1, 2, 3, 10, 30, 100
+]
 
 
-def build_preprocessor(numeric, categorical):
-    """Build preprocessing pipelines for numeric and categorical features."""
+def make_pipeline(model):
+    """Create a numeric imputation and scaling pipeline for a regression model."""
 
-    return ColumnTransformer([
-        (
-            "num",
-            Pipeline([
-                ("imputer", SimpleImputer(strategy="median")),
-                ("scale", StandardScaler())
-            ]),
-            numeric
-        ),
-        (
-            "cat",
-            Pipeline([
-                ("imputer", SimpleImputer(strategy="most_frequent")),
-                ("onehot", make_ohe())
-            ]),
-            categorical
-        )
+    preprocess = ColumnTransformer(
+        transformers=[
+            (
+                "numeric",
+                Pipeline([
+                    ("imputer", SimpleImputer(strategy="median")),
+                    ("scaler", StandardScaler()),
+                ]),
+                SPEND_FEATURES,
+            )
+        ],
+        remainder="drop",
+    )
+
+    return Pipeline([
+        ("preprocess", preprocess),
+        ("model", model),
     ])
 
 
-def calculate_metrics(actual, predicted):
-    """Calculate regression evaluation metrics."""
+def regression_metrics(actual, predicted):
+    """Calculate R-squared, MAE, and RMSE for regression predictions."""
 
     return {
-        "mae_inr": float(
-            mean_absolute_error(actual, predicted)
-        ),
+        "r2": float(r2_score(actual, predicted)),
+        "mae_inr": float(mean_absolute_error(actual, predicted)),
         "rmse_inr": float(
             np.sqrt(mean_squared_error(actual, predicted))
         ),
-        "r2": float(
-            r2_score(actual, predicted)
-        )
     }
 
 
-def calculate_vif(X, numeric):
-    """Calculate VIF for numeric predictors."""
-
-    if not numeric:
-        return
-
-    numeric_matrix = SimpleImputer(
-        strategy="median"
-    ).fit_transform(X[numeric])
-
-    numeric_matrix = StandardScaler().fit_transform(
-        numeric_matrix
-    )
-
-    design = np.column_stack([
-        np.ones(len(numeric_matrix)),
-        numeric_matrix
-    ])
-
-    gram = design.T @ design
-    inverse = np.linalg.pinv(gram)
-
-    vif_rows = []
-
-    for index, column in enumerate(numeric, start=1):
-        vif = float(
-            inverse[index, index] * gram[index, index]
-        )
-
-        vif_rows.append({
-            "feature": column,
-            "vif": vif
-        })
-
-    pd.DataFrame(vif_rows).sort_values(
-        "vif",
-        ascending=False
-    ).to_csv(
-        OUT / "revenue_feature_vif.csv",
-        index=False
-    )
-
-
-def assign_retention_action(row, high_revenue_cutoff):
-    """Assign a retention action based on churn risk and revenue risk."""
-
-    if (
-        row["risk_band"] == "High"
-        and row["revenue_at_risk_inr"] >= high_revenue_cutoff
-    ):
-        return "Priority retention call"
-
-    if (
-        row["risk_band"] == "High"
-        and row["failed_recharges_6m"] > 0
-    ):
-        return "Recharge assistance"
-
-    if row["risk_band"] == "High":
-        return "Automated retention message"
-
-    if row["risk_band"] == "Medium":
-        return "Proactive engagement"
-
-    return "Loyalty engagement"
-
-
 def main():
+    """Train spend models, evaluate stability, and rank test subscribers."""
 
-    OUT.mkdir(exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
 
-    # ---------------------------------------------------------
-    # STEP 1: LOAD INPUT DATA
-    # ---------------------------------------------------------
+    required_files = [
+        SUBS,
+        FEATURES,
+        SEGMENTS,
+        CHURN_MODEL,
+        CHURN_TEST,
+    ]
 
-    for path in [SUBS, FEATURES, SEGMENTS, CHURN_MODEL]:
+    for path in required_files:
         if not path.exists():
             raise FileNotFoundError(
-                f"Missing {path.relative_to(ROOT)}. "
-                "Complete earlier tasks first."
+                f"Missing required file: {path.relative_to(ROOT)}"
             )
 
     subscribers = pd.read_csv(SUBS)
     features = pd.read_csv(FEATURES)
     segments = pd.read_csv(SEGMENTS)
+    test_scores = pd.read_csv(CHURN_TEST)
+
+    print("\nPART C: SPEND PREDICTION AND REVENUE AT RISK")
 
     # ---------------------------------------------------------
-    # STEP 2: PREPARE REGRESSION TARGET
+    # 1. PREPARE THE SPEND MODEL DATA
     # ---------------------------------------------------------
-
-    # Target is mapped separately and never enters the predictors.
 
     target_map = subscribers.set_index(
         "subscriber_id"
@@ -188,394 +118,396 @@ def main():
 
     target = pd.to_numeric(
         features["subscriber_id"].map(target_map),
-        errors="coerce"
+        errors="coerce",
     )
 
     churned = features["churned"].astype(int)
 
-    X = features.drop(
-        columns=["subscriber_id", "churned"],
-        errors="ignore"
-    )
+    X_all = features[SPEND_FEATURES].copy()
 
-    # Train only on non-churned subscribers with known targets.
-
-    train_mask = (churned == 0) & target.notna()
-
-    X_train_all = X.loc[train_mask]
-    y_train_all = target.loc[train_mask]
-
-    if len(X_train_all) < 30:
-        raise ValueError(
-            "Not enough non-churned rows with next-cycle recharge."
+    for column in SPEND_FEATURES:
+        X_all[column] = pd.to_numeric(
+            X_all[column],
+            errors="coerce",
         )
 
-    # ---------------------------------------------------------
-    # STEP 3: IDENTIFY FEATURE TYPES
-    # ---------------------------------------------------------
+    # Train only on non-churned subscribers with known next-cycle spend.
+    eligible_mask = (churned == 0) & target.notna()
 
-    numeric = X.select_dtypes(
-        include=["number"]
-    ).columns.tolist()
+    X_eligible = X_all.loc[eligible_mask].copy()
+    y_eligible = target.loc[eligible_mask].copy()
 
-    categorical = X.select_dtypes(
-        include=["object", "category", "bool", "str"]
-    ).columns.tolist()
-
-    # ---------------------------------------------------------
-    # STEP 4: MULTICOLLINEARITY DIAGNOSTIC
-    # ---------------------------------------------------------
-
-    # Descriptive diagnostic; not used for model selection.
-
-    calculate_vif(X_train_all, numeric)
+    print("\nSPEND MODEL DATA")
+    print("Eligible subscribers:", len(X_eligible))
+    print("Predictor features:", SPEND_FEATURES)
+    print("Categorical predictors: None")
 
     # ---------------------------------------------------------
-    # STEP 5: TRAIN-VALIDATION SPLIT
+    # 2. TRAIN / TEST SPLIT
     # ---------------------------------------------------------
 
-    prep = build_preprocessor(
-        numeric,
-        categorical
-    )
-
-    X_tr, X_te, y_tr, y_te = train_test_split(
-        X_train_all,
-        y_train_all,
+    X_train, X_test, y_train, y_test = train_test_split(
+        X_eligible,
+        y_eligible,
         test_size=0.20,
-        random_state=SEED
+        random_state=SEED,
     )
+
+    print("\nDATA SPLIT")
+    print("Training rows:", len(X_train))
+    print("Test rows:", len(X_test))
 
     cv = KFold(
         n_splits=5,
         shuffle=True,
-        random_state=SEED
+        random_state=SEED,
     )
 
     # ---------------------------------------------------------
-    # STEP 6: REGRESSION MODEL TUNING
+    # 3. LINEAR REGRESSION BASELINE
     # ---------------------------------------------------------
 
-    model_spaces = {
-        "LinearRegression": (
-            LinearRegression(),
-            {}
-        ),
+    linear_pipe = make_pipeline(LinearRegression())
 
-        "Ridge": (
-            Ridge(),
-            {
-                "model__alpha": [
-                    0.001, 0.01, 0.1, 1, 10, 100
-                ]
-            }
-        ),
+    linear_cv = cross_val_score(
+        linear_pipe,
+        X_train,
+        y_train,
+        scoring="r2",
+        cv=cv,
+        n_jobs=-1,
+    )
 
-        "Lasso": (
-            Lasso(max_iter=20000),
-            {
-                "model__alpha": [
-                    0.001, 0.01, 0.1, 1, 10
-                ]
-            }
-        )
+    linear_pipe.fit(X_train, y_train)
+
+    linear_test_predictions = linear_pipe.predict(X_test)
+
+    # ---------------------------------------------------------
+    # 4. RIDGE AND LASSO GRID SEARCH
+    # ---------------------------------------------------------
+
+    ridge_search = GridSearchCV(
+        estimator=make_pipeline(Ridge()),
+        param_grid={"model__alpha": ALPHAS},
+        scoring="r2",
+        cv=cv,
+        n_jobs=-1,
+        refit=True,
+    )
+
+    lasso_search = GridSearchCV(
+        estimator=make_pipeline(Lasso(max_iter=10000)),
+        param_grid={"model__alpha": ALPHAS},
+        scoring="r2",
+        cv=cv,
+        n_jobs=-1,
+        refit=True,
+    )
+
+    print("\nTUNING RIDGE")
+    ridge_search.fit(X_train, y_train)
+
+    print("Best Ridge alpha:", ridge_search.best_params_["model__alpha"])
+    print("Ridge mean CV R2:", round(ridge_search.best_score_, 6))
+
+    print("\nTUNING LASSO")
+    lasso_search.fit(X_train, y_train)
+
+    print("Best Lasso alpha:", lasso_search.best_params_["model__alpha"])
+    print("Lasso mean CV R2:", round(lasso_search.best_score_, 6))
+
+    # ---------------------------------------------------------
+    # 5. COMPARE ALL THREE MODELS ON THE HELD-OUT TEST SET
+    # ---------------------------------------------------------
+
+    models = {
+        "LinearRegression": {
+            "pipeline": linear_pipe,
+            "cv_mean_r2": float(linear_cv.mean()),
+            "cv_std_r2": float(linear_cv.std()),
+            "best_alpha": None,
+        },
+        "Ridge": {
+            "pipeline": ridge_search.best_estimator_,
+            "cv_mean_r2": float(ridge_search.best_score_),
+            "cv_std_r2": float(ridge_search.cv_results_["std_test_score"][
+                ridge_search.best_index_
+            ]),
+            "best_alpha": float(ridge_search.best_params_["model__alpha"]),
+        },
+        "Lasso": {
+            "pipeline": lasso_search.best_estimator_,
+            "cv_mean_r2": float(lasso_search.best_score_),
+            "cv_std_r2": float(lasso_search.cv_results_["std_test_score"][
+                lasso_search.best_index_
+            ]),
+            "best_alpha": float(lasso_search.best_params_["model__alpha"]),
+        },
     }
 
-    searches = {}
-    comparison = []
+    comparison_rows = []
 
-    print("\nPART C: REVENUE MODEL TUNING")
+    for name, details in models.items():
+        pipeline = details["pipeline"]
 
-    for name, (model, parameters) in model_spaces.items():
+        predictions = pipeline.predict(X_test)
+        metrics = regression_metrics(y_test, predictions)
 
-        pipe = Pipeline([
-            ("preprocess", prep),
-            ("model", model)
-        ])
-
-        search = GridSearchCV(
-            estimator=pipe,
-            param_grid=parameters,
-            scoring="neg_mean_absolute_error",
-            cv=cv,
-            n_jobs=-1,
-            refit=True
-        )
-
-        search.fit(X_tr, y_tr)
-
-        searches[name] = search
-
-        comparison.append({
+        row = {
             "model": name,
-            "cv_mae_mean_inr": float(-search.best_score_),
-            "best_parameters": json.dumps(search.best_params_)
-        })
+            "best_alpha": details["best_alpha"],
+            "cv_mean_r2": details["cv_mean_r2"],
+            "cv_std_r2": details["cv_std_r2"],
+            **metrics,
+        }
 
-        print(
-            f"{name}: CV MAE = {-search.best_score_:.4f}"
-        )
+        comparison_rows.append(row)
 
-    # ---------------------------------------------------------
-    # STEP 7: DUMMY BASELINE
-    # ---------------------------------------------------------
+    comparison = pd.DataFrame(comparison_rows)
 
-    dummy = DummyRegressor(
-        strategy="median"
+    comparison.to_csv(
+        OUT / "spend_model_comparison.csv",
+        index=False,
     )
 
-    dummy_pipe = Pipeline([
-        ("preprocess", prep),
-        ("model", dummy)
-    ])
+    print("\nSPEND MODEL COMPARISON")
+    print(comparison.to_string(index=False, float_format=lambda x: f"{x:.4f}"))
 
-    dummy_scores = -cross_val_score(
-        dummy_pipe,
-        X_tr,
-        y_tr,
-        cv=cv,
-        scoring="neg_mean_absolute_error"
-    )
+    # The assignment uses the best Ridge model for revenue-at-risk scoring.
+    best_ridge = ridge_search.best_estimator_
 
-    comparison.append({
-        "model": "DummyMedianBaseline",
-        "cv_mae_mean_inr": float(dummy_scores.mean()),
-        "best_parameters": "{}"
+    # ---------------------------------------------------------
+    # 6. LASSO COEFFICIENTS
+    # ---------------------------------------------------------
+
+    lasso_model = lasso_search.best_estimator_.named_steps["model"]
+
+    lasso_coefficients = pd.DataFrame({
+        "feature": SPEND_FEATURES,
+        "coefficient": lasso_model.coef_,
     })
 
-    # ---------------------------------------------------------
-    # STEP 8: SELECT BEST REGRESSION MODEL
-    # ---------------------------------------------------------
-
-    comparison_df = pd.DataFrame(
-        comparison
-    ).sort_values(
-        "cv_mae_mean_inr"
+    lasso_coefficients["zeroed_by_lasso"] = (
+        np.isclose(lasso_coefficients["coefficient"], 0.0, atol=1e-8)
     )
 
-    # GridSearchCV stores MAE as negative MAE.
-    # Higher best_score_ means lower actual MAE.
-
-    best_name = max(
-        searches,
-        key=lambda name: searches[name].best_score_
+    lasso_coefficients.to_csv(
+        OUT / "lasso_coefficients.csv",
+        index=False,
     )
 
-    best_search = searches[best_name]
-    best_pipe = best_search.best_estimator_
+    print("\nLASSO COEFFICIENTS")
+    print(lasso_coefficients.to_string(index=False))
 
     # ---------------------------------------------------------
-    # STEP 9: VALIDATION EVALUATION
+    # 7. COEFFICIENT STABILITY EXPERIMENT
     # ---------------------------------------------------------
 
-    validation_predictions = best_pipe.predict(X_te)
+    stability_rows = []
 
-    model_metrics = calculate_metrics(
-        y_te,
-        validation_predictions
+    for sample_seed in range(5):
+        sample_X = X_train.sample(
+            frac=0.80,
+            random_state=sample_seed,
+        )
+
+        sample_y = y_train.loc[sample_X.index]
+
+        linear_sample = make_pipeline(LinearRegression())
+        ridge_sample = make_pipeline(Ridge(alpha=30))
+
+        linear_sample.fit(sample_X, sample_y)
+        ridge_sample.fit(sample_X, sample_y)
+
+        linear_hours_coef = float(
+            linear_sample.named_steps["model"].coef_[
+                SPEND_FEATURES.index("hours_watched_per_week")
+            ]
+        )
+
+        ridge_hours_coef = float(
+            ridge_sample.named_steps["model"].coef_[
+                SPEND_FEATURES.index("hours_watched_per_week")
+            ]
+        )
+
+        stability_rows.append({
+            "sample_seed": sample_seed,
+            "linear_hours_coefficient": linear_hours_coef,
+            "ridge_alpha30_hours_coefficient": ridge_hours_coef,
+        })
+
+    stability = pd.DataFrame(stability_rows)
+
+    linear_std = float(
+        stability["linear_hours_coefficient"].std(ddof=0)
     )
 
-    # Evaluate dummy baseline on the same validation data.
-
-    dummy_pipe.fit(X_tr, y_tr)
-
-    baseline_predictions = dummy_pipe.predict(X_te)
-
-    baseline_metrics = calculate_metrics(
-        y_te,
-        baseline_predictions
+    ridge_std = float(
+        stability["ridge_alpha30_hours_coefficient"].std(ddof=0)
     )
 
-    metrics = {
-        "selected_model": best_name,
-        "best_parameters": best_search.best_params_,
-        "validation_rows": int(len(y_te)),
-        "training_rows": int(len(y_tr)),
-        "selected_model_validation": model_metrics,
-        "dummy_baseline_validation": baseline_metrics
-    }
-
-    # ---------------------------------------------------------
-    # STEP 10: REFIT MODEL ON ALL ELIGIBLE TRAINING DATA
-    # ---------------------------------------------------------
-
-    best_pipe.fit(
-        X_train_all,
-        y_train_all
+    stability.to_csv(
+        OUT / "coefficient_stability.csv",
+        index=False,
     )
 
-    # Estimate next-cycle recharge for every subscriber.
-    # Negative recharge predictions are clipped to zero.
+    print("\nCOEFFICIENT STABILITY")
+    print(stability.to_string(index=False))
+    print("Linear Regression hours coefficient std:", round(linear_std, 6))
+    print("Ridge alpha=30 hours coefficient std:", round(ridge_std, 6))
 
-    predicted_recharge = np.maximum(
-        best_pipe.predict(X),
-        0
+    # ---------------------------------------------------------
+    # 8. REFIT BEST RIDGE ON ALL ELIGIBLE SUBSCRIBERS
+    # ---------------------------------------------------------
+
+    best_ridge.fit(X_eligible, y_eligible)
+
+    # Predict next-cycle recharge for every subscriber, including churned.
+    all_recharge_predictions = np.maximum(
+        best_ridge.predict(X_all),
+        0,
+    )
+
+    recharge_prediction_map = pd.Series(
+        all_recharge_predictions,
+        index=features["subscriber_id"],
     )
 
     # ---------------------------------------------------------
-    # STEP 11: LOAD CHURN PROBABILITIES
+    # 9. RE-SCORE THE PART B TEST SUBSCRIBERS
     # ---------------------------------------------------------
 
     churn_bundle = joblib.load(CHURN_MODEL)
+    churn_pipeline = churn_bundle["pipeline"]
 
-    churn_pipe = churn_bundle["pipeline"]
-    churn_threshold = float(churn_bundle["threshold"])
-
-    churn_X = features.drop(
+    # Preserve the exact feature order used by the Part B pipeline.
+    churn_X_all = features.drop(
         columns=["subscriber_id", "churned"],
-        errors="ignore"
     )
 
-    churn_probability = churn_pipe.predict_proba(
-        churn_X
+    probability_all = churn_pipeline.predict_proba(
+        churn_X_all
     )[:, 1]
 
-    # ---------------------------------------------------------
-    # STEP 12: CALCULATE REVENUE AT RISK
-    # ---------------------------------------------------------
-
-    scored = segments[
-        ["subscriber_id", "segment", "cluster_id"]
-    ].copy()
-
-    scored["churn_probability"] = churn_probability
-
-    scored["predicted_next_cycle_recharge_inr"] = (
-        predicted_recharge
+    probability_map = pd.Series(
+        probability_all,
+        index=features["subscriber_id"],
     )
 
-    scored["revenue_at_risk_inr"] = (
-        churn_probability * predicted_recharge
-    )
+    test_ids = test_scores["subscriber_id"].tolist()
 
-    scored["risk_band"] = [
-        "High" if p >= churn_threshold
-        else (
-            "Medium" if p >= churn_threshold * 0.65
-            else "Low"
+    if len(test_ids) != 480:
+        raise ValueError(
+            f"Expected 480 Part B test subscribers, found {len(test_ids)}."
         )
-        for p in churn_probability
+
+    rescored_probabilities = probability_map.loc[test_ids].to_numpy()
+    saved_probabilities = test_scores[
+        "churn_probability"
+    ].to_numpy()
+
+    # Verify probabilities agree to four decimal places.
+    if not np.array_equal(
+        np.round(rescored_probabilities, 4),
+        np.round(saved_probabilities, 4),
+    ):
+        raise AssertionError(
+            "Re-scored churn probabilities do not match Part B test_scores.csv."
+        )
+
+    print("\nPART B TEST PROBABILITY VERIFICATION")
+    print("Test subscribers:", len(test_ids))
+    print("All churn probabilities match to four decimal places.")
+
+    # ---------------------------------------------------------
+    # 10. CALCULATE REVENUE AT RISK
+    # ---------------------------------------------------------
+
+    segment_map = segments.set_index(
+        "subscriber_id"
+    )["segment_name"]
+
+    priority = pd.DataFrame({
+        "subscriber_id": test_ids,
+        "churn_probability": rescored_probabilities,
+        "predicted_next_recharge_inr": [
+            float(recharge_prediction_map.loc[sid])
+            for sid in test_ids
+        ],
+        "churned": test_scores["churned"].astype(int).to_numpy(),
+    })
+
+    priority["revenue_at_risk_inr"] = (
+        priority["churn_probability"]
+        * priority["predicted_next_recharge_inr"]
+    )
+
+    priority["segment_name"] = priority[
+        "subscriber_id"
+    ].map(segment_map)
+
+    priority = priority[
+        [
+            "subscriber_id",
+            "churn_probability",
+            "predicted_next_recharge_inr",
+            "revenue_at_risk_inr",
+            "segment_name",
+            "churned",
+        ]
     ]
 
-    # ---------------------------------------------------------
-    # STEP 13: ADD TENURE AND FAILED RECHARGE INFORMATION
-    # ---------------------------------------------------------
-
-    failed = pd.read_csv(
-        ROOT / "data" / "clean" / "recharges.csv"
-    )
-
-    failed["recharge_date"] = pd.to_datetime(
-        failed["recharge_date"],
-        errors="coerce"
-    )
-
-    failed["status"] = (
-        failed["status"].astype(str).str.lower()
-    )
-
-    six_months = failed.loc[
-        (failed["recharge_date"] >= pd.Timestamp("2025-10-01"))
-        & (failed["recharge_date"] <= pd.Timestamp("2026-03-31"))
-        & (failed["status"] == "failed")
-    ].groupby("subscriber_id").size()
-
-    tenure = subscribers.set_index(
-        "subscriber_id"
-    )["tenure_months"]
-
-    scored["tenure_months"] = scored[
-        "subscriber_id"
-    ].map(tenure)
-
-    scored["failed_recharges_6m"] = scored[
-        "subscriber_id"
-    ].map(six_months).fillna(0).astype(int)
-
-    # ---------------------------------------------------------
-    # STEP 14: RECOMMEND RETENTION ACTIONS
-    # ---------------------------------------------------------
-
-    high_revenue_cutoff = scored[
-        "revenue_at_risk_inr"
-    ].quantile(0.75)
-
-    scored["recommended_action"] = scored.apply(
-        lambda row: assign_retention_action(
-            row,
-            high_revenue_cutoff
-        ),
-        axis=1
-    )
-
-    # ---------------------------------------------------------
-    # STEP 15: RANK SUBSCRIBERS
-    # ---------------------------------------------------------
-
-    scored = scored.sort_values(
+    priority = priority.sort_values(
         "revenue_at_risk_inr",
-        ascending=False
-    )
+        ascending=False,
+    ).head(15).reset_index(drop=True)
 
-    scored["retention_rank"] = range(
-        1,
-        len(scored) + 1
-    )
-
-    # ---------------------------------------------------------
-    # STEP 16: SAVE OUTPUTS
-    # ---------------------------------------------------------
-
-    scored.to_csv(
+    priority.to_csv(
         OUT / "retention_priority.csv",
-        index=False
-    )
-
-    scored.head(15).to_csv(
-        OUT / "top_15_retention_priority.csv",
-        index=False
-    )
-
-    comparison_df.to_csv(
-        OUT / "revenue_model_comparison.csv",
-        index=False
-    )
-
-    (OUT / "revenue_metrics.json").write_text(
-        json.dumps(metrics, indent=2, default=str),
-        encoding="utf-8"
-    )
-
-    joblib.dump(
-        best_pipe,
-        OUT / "revenue_model.joblib"
+        index=False,
     )
 
     # ---------------------------------------------------------
-    # STEP 17: DISPLAY RESULTS
+    # 11. REPORT RESULTS
     # ---------------------------------------------------------
 
-    print("\nREVENUE MODEL RESULTS")
-
-    print("Selected model:", best_name)
-
-    print(
-        "Selected model validation:",
-        model_metrics
+    top15_risk_sum = float(
+        priority["revenue_at_risk_inr"].sum()
     )
 
-    print(
-        "Dummy baseline validation:",
-        baseline_metrics
+    top15_churned = int(
+        priority["churned"].sum()
     )
 
-    print("\nTop 15 retention priorities:")
+    print("\nTOP 15 RETENTION PRIORITIES")
+    print(priority.to_string(index=False, float_format=lambda x: f"{x:.2f}"))
 
+    print("\nTOP 15 SUMMARY")
+    print("Subscribers:", len(priority))
+    print("Total revenue at risk (INR):", round(top15_risk_sum, 2))
+    print("Already churned subscribers:", top15_churned)
+
+    if top15_churned < 9:
+        print(
+            "WARNING: Fewer than 9 of the top 15 are already churned. "
+            "Check the model results and assignment requirement."
+        )
+
+    print("\nIMPORTANT")
     print(
-        scored.head(15).to_string(index=False)
+        "This priority list uses the known Part B test subscribers and their "
+        "observed churn outcomes. It is an illustrative analysis, not a "
+        "forward-looking production priority list."
     )
 
-    print("\nSaved Part C revenue outputs.")
+    print("\nSAVED")
+    print("outputs/spend_model_comparison.csv")
+    print("outputs/lasso_coefficients.csv")
+    print("outputs/coefficient_stability.csv")
+    print("outputs/retention_priority.csv")
+
+    print("\nPART C SPEND MODEL COMPLETED.")
 
 
 if __name__ == "__main__":

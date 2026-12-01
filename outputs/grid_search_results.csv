@@ -1,0 +1,3 @@
+model,best_parameters,mean_cv_f1,std_cv_f1
+LogisticRegression,"{""model__C"": 100}",0.5073073164050608,0.03516537029933597
+RandomForest,"{""model__max_depth"": 8, ""model__max_features"": 5, ""model__n_estimators"": 100}",0.43854471624586566,0.06136482318502486

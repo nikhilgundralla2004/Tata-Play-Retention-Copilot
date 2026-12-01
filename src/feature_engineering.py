@@ -1,97 +1,196 @@
-"""Part B, Task 1: create leakage-aware subscriber features."""
+
+"""Part B: create assignment-compliant churn features."""
+
 from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
+
 SUBS = ROOT / "data" / "clean" / "subscribers.csv"
 RECH = ROOT / "data" / "clean" / "recharges.csv"
 OUT = ROOT / "data" / "clean" / "churn_features.csv"
+
 CUTOFF = pd.Timestamp("2026-03-31")
+SIX_MONTH_START = pd.Timestamp("2025-10-01")
+
+NUMERIC_FEATURES = [
+    "tenure_months",
+    "age",
+    "add_on_count",
+    "monthly_recharge_inr",
+    "hours_watched_per_week",
+    "hd_hours_per_week",
+    "sports_hours_per_week",
+    "channels_watched",
+    "support_calls_90d",
+    "n_success_6m",
+    "n_failed_6m",
+    "recency_days",
+]
+
+CATEGORICAL_FEATURES = [
+    "city",
+    "plan_id",
+    "payment_mode",
+    "auto_renew",
+]
 
 
 def main():
     if not SUBS.exists() or not RECH.exists():
         raise FileNotFoundError(
-            "Cleaned inputs are missing. Run Part A first: "
-            "python src/clean_subscribers.py and python src/clean_recharges.py"
+            "Cleaned subscribers.csv and recharges.csv are required."
         )
 
     subscribers = pd.read_csv(SUBS)
     recharges = pd.read_csv(RECH)
 
-    required_sub = {"subscriber_id", "churned"}
-    required_rech = {"subscriber_id", "recharge_date", "amount_inr", "status"}
-    if not required_sub.issubset(subscribers.columns):
-        raise ValueError(f"subscribers.csv must contain {sorted(required_sub)}")
-    if not required_rech.issubset(recharges.columns):
-        raise ValueError(f"recharges.csv must contain {sorted(required_rech)}")
+    required_sub = {
+        "subscriber_id", "churned",
+        *NUMERIC_FEATURES[:9],
+        *CATEGORICAL_FEATURES,
+    }
 
-    subscribers["subscriber_id"] = subscribers["subscriber_id"].astype(str)
-    recharges["subscriber_id"] = recharges["subscriber_id"].astype(str)
-    recharges["recharge_date"] = pd.to_datetime(recharges["recharge_date"], errors="coerce")
-    recharges["amount_inr"] = pd.to_numeric(
-        recharges["amount_inr"].astype(str).str.replace(r"[^0-9.]", "", regex=True),
+    required_rech = {
+        "subscriber_id", "recharge_date", "status"
+    }
+
+    missing_sub = required_sub - set(subscribers.columns)
+    missing_rech = required_rech - set(recharges.columns)
+
+    if missing_sub:
+        raise ValueError(
+            f"Missing subscriber columns: {sorted(missing_sub)}"
+        )
+
+    if missing_rech:
+        raise ValueError(
+            f"Missing recharge columns: {sorted(missing_rech)}"
+        )
+
+    subscribers["subscriber_id"] = (
+        subscribers["subscriber_id"].astype(str)
+    )
+    recharges["subscriber_id"] = (
+        recharges["subscriber_id"].astype(str)
+    )
+
+    recharges["recharge_date"] = pd.to_datetime(
+        recharges["recharge_date"],
         errors="coerce"
     )
-    recharges["status"] = recharges["status"].astype(str).str.strip().str.lower()
 
-    # Only recharge events known by the 31 March 2026 prediction cutoff.
+    recharges["status"] = (
+        recharges["status"]
+        .astype(str)
+        .str.strip()
+        .str.lower()
+    )
+
+    # Use only recharge events known by the prediction cutoff.
     history = recharges.loc[
         recharges["recharge_date"].notna()
         & (recharges["recharge_date"] <= CUTOFF)
     ].copy()
 
-    history["is_success"] = history["status"].eq("success").astype(int)
-    history["is_failed"] = history["status"].eq("failed").astype(int)
-    history["is_pending"] = history["status"].eq("pending").astype(int)
-    history["successful_amount"] = history["amount_inr"].where(
-        history["is_success"].eq(1), 0
+    # Six-month recharge counts: 1 October 2025 to 31 March 2026.
+    six_month_history = history.loc[
+        history["recharge_date"] >= SIX_MONTH_START
+    ].copy()
+
+    six_month_counts = (
+        six_month_history
+        .groupby("subscriber_id")
+        .agg(
+            n_success_6m=(
+                "status",
+                lambda values: (values == "success").sum()
+            ),
+            n_failed_6m=(
+                "status",
+                lambda values: (values == "failed").sum()
+            ),
+        )
     )
 
-    agg = history.groupby("subscriber_id").agg(
-        recharge_count=("status", "size"),
-        successful_recharge_count=("is_success", "sum"),
-        failed_recharge_count=("is_failed", "sum"),
-        pending_recharge_count=("is_pending", "sum"),
-        successful_recharge_amount_inr=("successful_amount", "sum"),
-        last_recharge_date=("recharge_date", "max"),
-    ).reset_index()
-
-    success_avg = (
-        history.loc[history["is_success"].eq(1)]
-        .groupby("subscriber_id")["amount_inr"].mean()
-    )
-    agg["average_successful_recharge_inr"] = agg["subscriber_id"].map(success_avg)
-    agg["days_since_last_recharge"] = (CUTOFF - agg["last_recharge_date"]).dt.days.clip(lower=0)
-    agg["successful_recharge_ratio"] = (
-        agg["successful_recharge_count"] / agg["recharge_count"].replace(0, pd.NA)
-    )
-    agg = agg.drop(columns=["last_recharge_date"])
-
-    data = subscribers.merge(agg, on="subscriber_id", how="left")
-    count_cols = [
-        "recharge_count", "successful_recharge_count", "failed_recharge_count",
-        "pending_recharge_count", "successful_recharge_amount_inr"
+    # Recency is measured from the last successful recharge.
+    successful_history = history.loc[
+        history["status"] == "success"
     ]
-    data[count_cols] = data[count_cols].fillna(0)
 
-    # Target/future/leakage-sensitive fields must never become predictors.
-    target = pd.to_numeric(data["churned"], errors="coerce")
-    if target.isna().any() or not set(target.unique()).issubset({0, 1}):
+    last_success = (
+        successful_history
+        .groupby("subscriber_id")["recharge_date"]
+        .max()
+    )
+
+    recency = (
+        CUTOFF - last_success
+    ).dt.days.rename("recency_days")
+
+    # Start with the subscriber-level source data.
+    result = subscribers[
+        ["subscriber_id"]
+        + NUMERIC_FEATURES[:9]
+        + CATEGORICAL_FEATURES
+        + ["churned"]
+    ].copy()
+
+    # Add recharge features.
+    result = result.join(
+        six_month_counts,
+        on="subscriber_id"
+    )
+
+    result = result.join(
+        recency,
+        on="subscriber_id"
+    )
+
+    # No recharge events means zero counts.
+    result[["n_success_6m", "n_failed_6m"]] = (
+        result[["n_success_6m", "n_failed_6m"]]
+        .fillna(0)
+        .astype(int)
+    )
+
+    # Keep recency missing when no successful recharge exists.
+    result["recency_days"] = pd.to_numeric(
+        result["recency_days"],
+        errors="coerce"
+    )
+
+    result["churned"] = pd.to_numeric(
+        result["churned"],
+        errors="raise"
+    ).astype(int)
+
+    if not result["churned"].isin([0, 1]).all():
         raise ValueError("churned must contain only 0 and 1.")
 
-    drop_cols = ["churned", "next_cycle_recharge_inr", "closure_request_logged"]
-    features = data.drop(columns=drop_cols, errors="ignore")
-    result = features.copy()
-    result["churned"] = target.astype(int)
+    # Preserve the exact assignment feature order.
+    result = result[
+        ["subscriber_id"]
+        + NUMERIC_FEATURES
+        + CATEGORICAL_FEATURES
+        + ["churned"]
+    ]
 
     OUT.parent.mkdir(parents=True, exist_ok=True)
     result.to_csv(OUT, index=False)
-    print(f"Saved {OUT.relative_to(ROOT)}")
-    print(f"Rows: {len(result):,}; predictors: {result.shape[1] - 1}")
-    print("Churn target counts:")
-    print(result["churned"].value_counts().sort_index().to_string())
-    print(f"Recharge history cutoff: {CUTOFF.date()}")
+
+    print("\nPART B FEATURE ENGINEERING")
+    print("Saved:", OUT.relative_to(ROOT))
+    print("Shape:", result.shape)
+    print("Numeric features:", len(NUMERIC_FEATURES))
+    print("Categorical features:", len(CATEGORICAL_FEATURES))
+    print("Target counts:")
+    print(result["churned"].value_counts().sort_index())
+    print("\nMissing feature values:")
+    print(result[NUMERIC_FEATURES + CATEGORICAL_FEATURES]
+          .isna().sum().to_string())
+    print("\nRecharge cutoff:", CUTOFF.date())
+    print("Six-month window:", SIX_MONTH_START.date(), "to", CUTOFF.date())
 
 
 if __name__ == "__main__":

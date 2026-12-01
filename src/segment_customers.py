@@ -1,256 +1,330 @@
 
-"""Part C: K-means segmentation, cluster evaluation and stability."""
+"""Part C: customer segmentation using the three required features."""
 
 from pathlib import Path
-import joblib
+
 import numpy as np
 import pandas as pd
 
 from sklearn.cluster import KMeans
-from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
-from sklearn.metrics import (
-    silhouette_score,
-    davies_bouldin_score,
-    adjusted_rand_score
-)
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.metrics import silhouette_score
+from sklearn.preprocessing import StandardScaler
+
 
 ROOT = Path(__file__).resolve().parents[1]
 FEATURES = ROOT / "data" / "clean" / "churn_features.csv"
-MODEL = ROOT / "outputs" / "churn_model.joblib"
 OUT = ROOT / "outputs"
 
+CLUSTER_FEATURES = [
+    "tenure_months",
+    "hours_watched_per_week",
+    "monthly_recharge_inr",
+]
+
 FINAL_K = 4
-SEEDS = [10, 20, 30, 42, 50]
-
-
-def make_ohe():
-    try:
-        return OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    except TypeError:
-        return OneHotEncoder(handle_unknown="ignore", sparse=False)
-
-
-def build_preprocessor(numeric, categorical):
-    return ColumnTransformer([
-        ("num", Pipeline([
-            ("imputer", SimpleImputer(strategy="median")),
-            ("scale", StandardScaler())
-        ]), numeric),
-        ("cat", Pipeline([
-            ("imputer", SimpleImputer(strategy="most_frequent")),
-            ("onehot", make_ohe())
-        ]), categorical)
-    ])
+SEED = 42
 
 
 def main():
-    if not FEATURES.exists() or not MODEL.exists():
+    if not FEATURES.exists():
         raise FileNotFoundError(
-            "Complete Part B before running Part C."
+            "Run Part A and Part B feature engineering first."
         )
 
     OUT.mkdir(exist_ok=True)
 
     df = pd.read_csv(FEATURES)
-    saved = joblib.load(MODEL)
 
-    churn_pipe = saved["pipeline"]
-    threshold = float(saved["threshold"])
-
-    X = df.drop(
-        columns=["churned", "subscriber_id"],
-        errors="ignore"
+    required = (
+        ["subscriber_id", "churned"] + CLUSTER_FEATURES
     )
 
-    probabilities = churn_pipe.predict_proba(X)[:, 1]
+    missing = set(required) - set(df.columns)
 
-    numeric = X.select_dtypes(include=["number"]).columns.tolist()
-    categorical = X.select_dtypes(
-        include=["object", "category", "bool", "str"]
-    ).columns.tolist()
+    if missing:
+        raise ValueError(
+            f"Missing required columns: {sorted(missing)}"
+        )
 
-    preprocess = build_preprocessor(numeric, categorical)
-    matrix = preprocess.fit_transform(X)
+    X = df[CLUSTER_FEATURES].copy()
 
-    # Evaluate possible cluster counts.
+    if X.isna().any().any():
+        raise ValueError(
+            "Clustering features contain missing values."
+        )
+
+    # ---------------------------------------------------------
+    # 1. STANDARDIZE THE THREE CLUSTERING FEATURES
+    # ---------------------------------------------------------
+
+    scaler = StandardScaler()
+    X_scaled = scaler.fit_transform(X)
+
+    print("\nPART C: CUSTOMER SEGMENTATION")
+    print("Subscribers:", len(df))
+    print("Features:", CLUSTER_FEATURES)
+
+    # ---------------------------------------------------------
+    # 2. EVALUATE K FROM 2 THROUGH 8
+    # ---------------------------------------------------------
+
     evaluation_rows = []
+
+    print("\nK-MEANS EVALUATION")
 
     for k in range(2, 9):
         model = KMeans(
             n_clusters=k,
-            random_state=42,
-            n_init=20
+            n_init=10,
+            random_state=SEED,
         )
 
-        labels = model.fit_predict(matrix)
+        labels = model.fit_predict(X_scaled)
+
+        inertia = float(model.inertia_)
+        silhouette = float(
+            silhouette_score(X_scaled, labels)
+        )
 
         evaluation_rows.append({
             "k": k,
-            "inertia": float(model.inertia_),
-            "silhouette_score": float(
-                silhouette_score(matrix, labels)
-            ),
-            "davies_bouldin_score": float(
-                davies_bouldin_score(matrix, labels)
-            )
+            "inertia": inertia,
+            "silhouette_score": silhouette,
         })
 
     evaluation = pd.DataFrame(evaluation_rows)
 
+    print(evaluation.round(4).to_string(index=False))
+
     evaluation.to_csv(
         OUT / "cluster_evaluation.csv",
-        index=False
+        index=False,
     )
 
-    # Stability: compare five initializations using ARI.
-    reference_labels = None
-    stability_rows = []
+    # ---------------------------------------------------------
+    # 3. FIT THE FINAL K=4 MODEL
+    # ---------------------------------------------------------
 
-    for seed in SEEDS:
-        model = KMeans(
-            n_clusters=FINAL_K,
-            random_state=seed,
-            n_init=20
-        )
-
-        labels = model.fit_predict(matrix)
-
-        if reference_labels is None:
-            reference_labels = labels
-            ari = 1.0
-        else:
-            ari = adjusted_rand_score(
-                reference_labels,
-                labels
-            )
-
-        stability_rows.append({
-            "random_seed": seed,
-            "adjusted_rand_index_vs_first_seed": float(ari),
-            "inertia": float(model.inertia_)
-        })
-
-    stability = pd.DataFrame(stability_rows)
-
-    stability.to_csv(
-        OUT / "clustering_stability.csv",
-        index=False
-    )
-
-    # Final model remains K=4.
     kmeans = KMeans(
         n_clusters=FINAL_K,
-        random_state=42,
-        n_init=20
+        n_init=10,
+        random_state=SEED,
     )
 
-    cluster_ids = kmeans.fit_predict(matrix)
+    cluster_ids = kmeans.fit_predict(X_scaled)
 
-    result = df.copy()
-    result["cluster_id"] = cluster_ids
-    result["churn_probability"] = probabilities
-
-    result["churn_risk_band"] = [
-        "High" if p >= threshold
-        else ("Medium" if p >= threshold * 0.65 else "Low")
-        for p in probabilities
-    ]
-
-    # Build meaningful profiles.
-    result["high_risk_flag"] = (
-        result["churn_risk_band"] == "High"
-    ).astype(int)
-
-    profile = result.groupby("cluster_id").agg(
-        subscribers=("subscriber_id", "count"),
-        average_monthly_recharge_inr=(
-            "monthly_recharge_inr", "mean"
-        ),
-        average_tenure_months=("tenure_months", "mean"),
-        average_viewing_hours=("hours_watched_per_week", "mean"),
-        average_churn_probability=("churn_probability", "mean"),
-        average_failed_recharges=("failed_recharge_count", "mean"),
-        high_risk_subscribers=("high_risk_flag", "sum")
-    ).reset_index()
-
-    # Name clusters from observed characteristics.
-    at_risk_cluster = int(
-        profile.sort_values(
-            "average_churn_probability",
-            ascending=False
-        ).iloc[0]["cluster_id"]
-    )
-
-    remaining = profile[
-        profile["cluster_id"] != at_risk_cluster
+    result = df[
+        ["subscriber_id", "churned"] + CLUSTER_FEATURES
     ].copy()
 
-    premium_cluster = int(
-        remaining.sort_values(
-            "average_monthly_recharge_inr",
-            ascending=False
-        ).iloc[0]["cluster_id"]
+    result["segment_id"] = cluster_ids
+
+    # ---------------------------------------------------------
+    # 4. PROFILE THE FOUR SEGMENTS
+    # ---------------------------------------------------------
+
+    profile = result.groupby("segment_id").agg(
+        subscriber_count=("subscriber_id", "count"),
+        mean_tenure_months=("tenure_months", "mean"),
+        mean_weekly_hours=("hours_watched_per_week", "mean"),
+        mean_monthly_recharge_inr=(
+            "monthly_recharge_inr", "mean"
+        ),
+        churn_rate=("churned", "mean"),
+        churned_subscribers=("churned", "sum"),
+    ).reset_index()
+
+    profile["churn_rate_percent"] = (
+        profile["churn_rate"] * 100
     )
 
-    remaining = remaining[
-        remaining["cluster_id"] != premium_cluster
+    # ---------------------------------------------------------
+    # 5. ASSIGN BUSINESS-FRIENDLY SEGMENT NAMES
+    # ---------------------------------------------------------
+
+    # First identify the highest-churn segment.
+    at_risk_id = int(
+        profile.sort_values(
+            "churn_rate",
+            ascending=False,
+        ).iloc[0]["segment_id"]
+    )
+
+    # Identify the highest-recharge segment among the remaining ones.
+    remaining = profile.loc[
+        profile["segment_id"] != at_risk_id
     ]
 
+    premium_id = int(
+        remaining.sort_values(
+            "mean_monthly_recharge_inr",
+            ascending=False,
+        ).iloc[0]["segment_id"]
+    )
+
     names = {
-        at_risk_cluster: "At-Risk",
-        premium_cluster: "Premium"
+        at_risk_id: "At-Risk",
+        premium_id: "Premium",
     }
 
-    if len(remaining) >= 1:
-        engaged_cluster = int(
-            remaining.sort_values(
-                "average_viewing_hours",
-                ascending=False
-            ).iloc[0]["cluster_id"]
+    # Name the remaining segments by their viewing engagement.
+    remaining = profile.loc[
+        ~profile["segment_id"].isin(
+            [at_risk_id, premium_id]
         )
-        names[engaged_cluster] = "Engaged"
+    ].sort_values(
+        "mean_weekly_hours",
+        ascending=False,
+    )
 
-    for cluster in profile["cluster_id"]:
-        cluster = int(cluster)
-        if cluster not in names:
-            names[cluster] = "Value"
+    remaining_ids = remaining["segment_id"].tolist()
 
-    result["segment"] = result["cluster_id"].map(names)
-    profile["segment"] = profile["cluster_id"].map(names)
+    if len(remaining_ids) >= 1:
+        names[int(remaining_ids[0])] = "Engaged"
 
-    result = result.drop(columns=["high_risk_flag"])
+    if len(remaining_ids) >= 2:
+        names[int(remaining_ids[1])] = "Value"
 
-    # Save outputs.
-    result.to_csv(
-        OUT / "segments.csv",
-        index=False
+    result["segment_name"] = result[
+        "segment_id"
+    ].map(names)
+
+    profile["segment_name"] = profile[
+        "segment_id"
+    ].map(names)
+
+    print("\nFINAL SEGMENT PROFILES (K=4)")
+    print(
+        profile[
+            [
+                "segment_id",
+                "segment_name",
+                "subscriber_count",
+                "mean_tenure_months",
+                "mean_weekly_hours",
+                "mean_monthly_recharge_inr",
+                "churn_rate_percent",
+            ]
+        ].round(2).to_string(index=False)
     )
 
     profile.to_csv(
         OUT / "segment_profiles.csv",
-        index=False
+        index=False,
     )
 
-    joblib.dump({
-        "preprocessor": preprocess,
-        "kmeans": kmeans,
-        "segment_names": names,
-        "selected_k": FINAL_K
-    }, OUT / "segmentation_model.joblib")
+    # Exact required output columns.
+    result[
+        ["subscriber_id", "segment_id", "segment_name"]
+    ].to_csv(
+        OUT / "segments.csv",
+        index=False,
+    )
 
-    print("\nCLUSTER EVALUATION")
-    print(evaluation.to_string(index=False))
+    # ---------------------------------------------------------
+    # 6. NEW SUBSCRIBER ASSIGNMENT EXAMPLE
+    # ---------------------------------------------------------
 
-    print("\nCLUSTER STABILITY")
-    print(stability.to_string(index=False))
+    new_subscriber = pd.DataFrame([{
+        "tenure_months": 4,
+        "hours_watched_per_week": 15,
+        "monthly_recharge_inr": 520,
+    }])[CLUSTER_FEATURES]
 
-    print("\nFINAL SEGMENT PROFILES")
-    print(profile.to_string(index=False))
+    new_scaled = scaler.transform(new_subscriber)
 
-    print("\nSaved Part C segmentation outputs.")
+    # Calculate Euclidean distance to every K=4 centroid.
+    distances = np.linalg.norm(
+        kmeans.cluster_centers_ - new_scaled,
+        axis=1,
+    )
+
+    nearest_id = int(np.argmin(distances))
+    predicted_id = int(kmeans.predict(new_scaled)[0])
+
+    if nearest_id != predicted_id:
+        raise AssertionError(
+            "Nearest-centroid assignment disagrees with KMeans.predict."
+        )
+
+    distance_table = pd.DataFrame({
+        "segment_id": np.arange(FINAL_K),
+        "segment_name": [
+            names[i] for i in range(FINAL_K)
+        ],
+        "euclidean_distance": distances,
+    }).sort_values(
+        "euclidean_distance"
+    )
+
+    print("\nNEW SUBSCRIBER EXAMPLE")
+    print(new_subscriber.to_string(index=False))
+    print("\nDistances to K=4 centroids:")
+    print(distance_table.round(4).to_string(index=False))
+    print(
+        "\nAssigned segment:",
+        names[predicted_id],
+        "(segment_id:",
+        predicted_id,
+        ")",
+    )
+
+    # ---------------------------------------------------------
+    # 7. CORRELATION / MULTICOLLINEARITY CHECK
+    # ---------------------------------------------------------
+
+    correlation_features = [
+        "hours_watched_per_week",
+        "hd_hours_per_week",
+        "sports_hours_per_week",
+        "channels_watched",
+    ]
+
+    correlations = df[
+        correlation_features
+    ].corr()
+
+    print("\nVIEWING FEATURE CORRELATION MATRIX")
+    print(correlations.round(3).to_string())
+
+    print("\nCORRELATION PAIRS ABOVE 0.90")
+
+    high_pairs = []
+
+    for i in range(len(correlation_features)):
+        for j in range(i + 1, len(correlation_features)):
+            first = correlation_features[i]
+            second = correlation_features[j]
+            value = correlations.loc[first, second]
+
+            if abs(value) > 0.90:
+                high_pairs.append({
+                    "feature_1": first,
+                    "feature_2": second,
+                    "correlation": float(value),
+                })
+
+    high_pairs_df = pd.DataFrame(high_pairs)
+
+    if not high_pairs_df.empty:
+        print(high_pairs_df.round(3).to_string(index=False))
+    else:
+        print("No pairs above 0.90.")
+
+    correlations.to_csv(
+        OUT / "viewing_feature_correlations.csv"
+    )
+
+    high_pairs_df.to_csv(
+        OUT / "high_correlation_pairs.csv",
+        index=False,
+    )
+
+    print("\nSAVED")
+    print("outputs/segments.csv")
+    print("outputs/segment_profiles.csv")
+    print("outputs/cluster_evaluation.csv")
+    print("\nPART C SEGMENTATION COMPLETED.")
 
 
 if __name__ == "__main__":
