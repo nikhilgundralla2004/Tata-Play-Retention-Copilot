@@ -1,0 +1,8 @@
+{
+  "selected_model": "Lasso",
+  "mae_inr": 20.13862408252881,
+  "rmse_inr": 24.633435711229847,
+  "r2": 0.9930337233217941,
+  "training_rows": 1508,
+  "validation_rows": 378
+}

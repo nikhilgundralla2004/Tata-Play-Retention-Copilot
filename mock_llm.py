@@ -132,33 +132,94 @@ def _policy(system, user):
     return best
 
 
+
 def _brief(user):
-    facts = dict(re.findall(r"^(\w+):[ \t]*(\S.*)$", user.split("POLICY CONTEXT:")[0], re.M))
+    facts = dict(
+        re.findall(
+            r"^(\w+):[ \t]*(\S.*)$",
+            user.split("POLICY CONTEXT:")[0],
+            re.M
+        )
+    )
+
     ctx = user.split("POLICY CONTEXT:")[-1]
     blocks = re.split(r"(?=\[[^\]]+\.txt\])", ctx)
-    band, ten, nf = facts.get("risk_band", ""), int(facts.get("tenure_months", "0")), int(facts.get("failed_recharges_6m", "0"))
+
+    band = facts.get("risk_band", "")
+    tenure = int(float(facts.get("tenure_months", "0")))
+    failed = int(float(facts.get("failed_recharges_6m", "0")))
+    closure = facts.get("closure_request_logged", "No").strip().lower()
+
+    closure_requested = closure in ("yes", "true", "1")
 
     def find(phrase):
-        for b in blocks:
-            if phrase in b:
-                m = re.match(r"\[([^\]]+\.txt)\]", b.strip())
-                return m.group(1) if m else "unknown"
+        for block in blocks:
+            if phrase.lower() in block.lower():
+                match = re.match(r"\[([^\]]+\.txt)\]", block.strip())
+                return match.group(1) if match else "unknown"
         return None
-    rules = []
-    if band == "High" and nf >= 3:
-        rules = [("auto-renew setup call", "Offer an auto-renew setup call and a 7 day grace extension.")]
-    elif band == "High" and ten >= 12:
-        rules = [("loyalty discount of 15 percent", "Offer a loyalty discount of 15 percent on the next three recharges.")]
-    elif band == "High":
-        rules = [("free add-on pack for 2 months", "Offer a free add-on pack for 2 months.")]
-    else:
-        rules = [("made only to subscribers whose churn risk band is High", "No retention offer applies; keep monitoring the account.")]
-    action, src = "No supporting policy found in the retrieved context.", "none"
-    for phrase, text in rules:
-        s = find(phrase)
-        if s:
-            action, src = text, s
-    return _json.dumps({"subscriber_id": facts.get("subscriber_id"), "risk_band": band, "recommended_action": action, "policy_source": src})
+
+    action = "No retention offer applies; continue monitoring."
+    reason = "Subscriber does not meet the available retention criteria."
+    source = find("Retention offers are made only")
+    status = "No offer recommended"
+
+    if band == "High":
+        status = "Pending eligibility verification"
+
+        if failed >= 3:
+            action = (
+                "If eligible, offer an auto-renew setup call "
+                "and a 7 day grace extension."
+            )
+            reason = (
+                "High-risk subscriber with 3 or more failed recharges "
+                "in the last six months."
+            )
+            source = find("auto-renew setup call")
+
+        elif tenure >= 12:
+            action = (
+                "If eligible, offer a loyalty discount of 15 percent "
+                "on the next three recharges."
+            )
+            reason = (
+                "High-risk subscriber with tenure of at least 12 months "
+                "and fewer than 3 failed recharges."
+            )
+            source = find("loyalty discount of 15 percent")
+
+        else:
+            action = (
+                "If eligible, offer a free add-on pack for 2 months."
+            )
+            reason = (
+                "High-risk subscriber with tenure below 12 months "
+                "and fewer than 3 failed recharges."
+            )
+            source = find("free add-on pack for 2 months")
+
+    elif closure_requested:
+        action = (
+            "Refer to the retention desk for an individual offer assessment. "
+            "The policy does not specify a standard offer for this case."
+        )
+        reason = "Subscriber has a logged closure request."
+        status = "Manual retention desk assessment required"
+
+    return _json.dumps({
+        "subscriber_id": facts.get("subscriber_id"),
+        "risk_band": band,
+        "recommended_action": action,
+        "eligibility_reason": reason,
+        "eligibility_status": status,
+        "verification_required": (
+            "Check whether an offer was accepted in the last 180 days, "
+            "whether another offer is active, and whether a coupon is active."
+        ),
+        "approval_status": "Pending retention desk approval",
+        "policy_source": source or "retention_offers_policy.txt"
+    })
 
 
 def _generic(msgs):
