@@ -1,5 +1,0 @@
-model,cv_mae_mean_inr,best_parameters
-Lasso,18.959107588224146,"{""model__alpha"": 1}"
-Ridge,19.304210954323498,"{""model__alpha"": 0.1}"
-LinearRegression,19.30871731637269,{}
-DummyMedianBaseline,258.9774118941277,{}

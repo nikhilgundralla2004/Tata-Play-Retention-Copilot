@@ -21,6 +21,20 @@ for i, query in enumerate(queries, start=1):
         # Q1: Revenue by plan
         print(result.to_string(index=False))
 
+        # Confirm one SQL row with a pandas groupby
+        recharges = pd.read_csv("data/clean/recharges.csv")
+        subscribers = pd.read_csv("data/clean/subscribers.csv")
+        plans = pd.read_csv("data/clean/plans.csv")
+        merged = (
+            recharges[recharges["status"] == "success"]
+            .merge(subscribers[["subscriber_id", "plan_id"]], on="subscriber_id")
+            .merge(plans[["plan_id", "plan_name"]], on="plan_id")
+        )
+        check = merged.groupby("plan_name")["amount_inr"].sum()
+        top = result.iloc[0]
+        assert check[top["plan_name"]] == top["total_revenue"]
+        print("pandas groupby check:", top["plan_name"], int(check[top["plan_name"]]), "matches SQL")
+
     elif i == 2:
         # Q2: Subscribers who never recharged
         print("Subscribers who never recharged:", len(result))
@@ -35,12 +49,8 @@ for i, query in enumerate(queries, start=1):
         print("\nNumber of rank-1 subscribers in each city:")
         print(top_rank.groupby("city").size().to_string())
 
-        print("\nTop 3 subscribers in each city:")
-        print(
-            result.groupby("city")
-            .head(3)
-            .to_string(index=False)
-        )
+        print("\nKolkata, first four rows:")
+        print(result[result["city"] == "Kolkata"].head(4).to_string(index=False))
 
     elif i == 4:
         # Q4: Running total

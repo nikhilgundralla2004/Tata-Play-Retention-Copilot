@@ -1,25 +1,56 @@
-﻿"""Shared LLM client supporting the supplied offline mock and an optional live API."""
-
+"""Chat-completion client: offline mock by default, real endpoint with LLM_MODE=live."""
+import logging
 import os
+import sys
 import time
+from pathlib import Path
 
-import mock_llm
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import mock_llm  # noqa: E402  (supplied file at the repository root)
 
 MODEL = "openai/gpt-4o-mini"
-MOCK_URL = mock_llm.URL
-LIVE_URL = os.getenv(
-    "LLM_API_URL",
-    "https://openrouter.ai/api/v1/chat/completions"
-)
+BASE_DELAY = 0.05
+MAX_RETRIES = 3
+STATS = {"rate_limited": 0, "length": 0, "last_finish_reason": None}
 
 
-def call_llm(messages, temperature=0, max_tokens=300):
-    """Call the configured chat endpoint, retrying HTTP 429 responses up to three times."""
-    mode = os.getenv("LLM_MODE", "mock").strip().lower()
+class LLMError(RuntimeError):
+    """A failed chat-completion request, carrying the HTTP status code."""
 
-    if mode not in {"mock", "live"}:
-        raise ValueError("LLM_MODE must be either 'mock' or 'live'.")
+    def __init__(self, status_code, detail):
+        """Build a readable message from the status code and response body."""
+        super().__init__(f"LLM request failed with HTTP {status_code}: {detail}")
+        self.status_code = status_code
 
+
+def reset_stats():
+    """Clear the retry and finish_reason counters."""
+    STATS.update(rate_limited=0, length=0, last_finish_reason=None)
+
+
+def _transport():
+    """Return (post function, API key) for the mode selected by LLM_MODE."""
+    if os.getenv("LLM_MODE", "").lower() != "live":
+        return mock_llm.post, "offline-mock"
+    import requests
+
+    key = os.getenv("LLM_API_KEY")
+    if not key:
+        raise RuntimeError("Set the LLM_API_KEY environment variable for live mode.")
+    return requests.post, key
+
+
+def call_llm(messages, temperature=0.0, max_tokens=300):
+    """Send messages and return the reply text.
+
+    Retries only HTTP 429, at most 3 times, waiting BASE_DELAY * 2**n seconds.
+    Any other non-200 status raises LLMError at once. A reply cut off by
+    max_tokens is still returned, and noted in the log and in STATS.
+    """
+    post, key = _transport()
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     payload = {
         "model": MODEL,
         "messages": messages,
@@ -27,70 +58,19 @@ def call_llm(messages, temperature=0, max_tokens=300):
         "max_tokens": max_tokens,
     }
 
-    if mode == "mock":
-        url = MOCK_URL
-        headers = {
-            "Authorization": "Bearer local-demo-token",
-            "Content-Type": "application/json",
-        }
-        post = mock_llm.post
-    else:
-        api_key = os.getenv("LLM_API_KEY")
-        if not api_key:
-            raise RuntimeError(
-                "LLM_API_KEY is required when LLM_MODE=live."
-            )
+    for attempt in range(MAX_RETRIES + 1):
+        response = post(mock_llm.URL, headers=headers, json=payload, timeout=60)
+        if response.status_code != 429 or attempt == MAX_RETRIES:
+            break
+        STATS["rate_limited"] += 1
+        time.sleep(BASE_DELAY * 2 ** attempt)
 
-        try:
-            import requests
-        except ImportError as exc:
-            raise ImportError(
-                "Install requests to use live mode: pip install requests"
-            ) from exc
+    if response.status_code != 200:
+        raise LLMError(response.status_code, response.text)
 
-        url = LIVE_URL
-        headers = {
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        }
-        post = requests.post
-
-    for attempt in range(4):
-        response = post(
-            url,
-            headers=headers,
-            json=payload,
-            timeout=60,
-        )
-
-        if response.status_code == 429:
-            if attempt == 3:
-                raise RuntimeError(
-                    "LLM request failed: HTTP 429 after three retries."
-                )
-
-            time.sleep(0.05 * (2 ** attempt))
-            continue
-
-        if response.status_code != 200:
-            raise RuntimeError(
-                f"LLM request failed: HTTP {response.status_code}: "
-                f"{response.text}"
-            )
-
-        body = response.json()
-        choice = body["choices"][0]
-
-        if choice.get("finish_reason") == "length":
-            raise RuntimeError(
-                "LLM response was truncated. Increase max_tokens."
-            )
-
-        content = choice["message"]["content"]
-
-        if not isinstance(content, str):
-            raise TypeError("LLM response content must be a string.")
-
-        return content
-
-    raise RuntimeError("LLM request failed unexpectedly.")
+    choice = response.json()["choices"][0]
+    STATS["last_finish_reason"] = choice["finish_reason"]
+    if choice["finish_reason"] == "length":
+        STATS["length"] += 1
+        logging.warning("Reply was cut off (finish_reason='length').")
+    return choice["message"]["content"]

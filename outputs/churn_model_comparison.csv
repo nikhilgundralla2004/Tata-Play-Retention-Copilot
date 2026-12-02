@@ -1,4 +1,0 @@
-model,best_cv_roc_auc,best_parameters
-LogisticRegression,0.8483347681430642,"{""model__C"": 0.1}"
-HistGradientBoosting,0.8455150222551916,"{""model__max_leaf_nodes"": 7, ""model__max_iter"": 150, ""model__learning_rate"": 0.03, ""model__l2_regularization"": 0.1}"
-RandomForest,0.8362926479878713,"{""model__n_estimators"": 300, ""model__min_samples_leaf"": 4, ""model__max_features"": 0.8, ""model__max_depth"": 5}"

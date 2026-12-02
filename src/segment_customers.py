@@ -208,6 +208,16 @@ def main():
         ].round(2).to_string(index=False)
     )
 
+    actions = {
+        "At-Risk": "Onboarding call and auto-renew setup in the first months",
+        "Premium": "Priority service and loyalty benefits",
+        "Engaged": "Offer an HD or Premium upgrade",
+        "Value": "Low-cost add-on bundles and recharge reminders",
+    }
+    profile["recommended_action"] = profile["segment_name"].map(actions)
+    print("\nRECOMMENDED ACTIONS")
+    print(profile[["segment_name", "recommended_action"]].to_string(index=False))
+
     profile.to_csv(
         OUT / "segment_profiles.csv",
         index=False,
@@ -239,6 +249,7 @@ def main():
         axis=1,
     )
 
+    print("\nScaled new subscriber:", np.round(new_scaled[0], 4))
     nearest_id = int(np.argmin(distances))
     predicted_id = int(kmeans.predict(new_scaled)[0])
 

@@ -2,11 +2,15 @@
 import pandas as pd
 import sqlite3
 import os
+import shutil
 
 # 1. Load the three datasets
 subscribers = pd.read_csv("data/clean/subscribers.csv")
 recharges = pd.read_csv("data/clean/recharges.csv")
 plans = pd.read_csv("data/raw/plans.csv")
+
+# plans needs no cleaning: copy it unchanged into data/clean
+shutil.copyfile("data/raw/plans.csv", "data/clean/plans.csv")
 
 # 2. Create database folder if required
 os.makedirs("data", exist_ok=True)

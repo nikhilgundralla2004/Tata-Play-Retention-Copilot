@@ -32,5 +32,88 @@
   },
   "no_action_test_cost_inr": 123600,
   "offer_all_test_cost_inr": 113100,
-  "test_probabilities_reload_verified": true
+  "test_probabilities_reload_verified": true,
+  "preprocessing": {
+    "output_columns": 31,
+    "median_age": 38.0,
+    "scaler_mean_tenure": 22.65277777777778,
+    "full_data_mean_tenure": 22.46,
+    "missing_after_transform": 0
+  },
+  "leakage_experiment": {
+    "with_leakage": {
+      "accuracy": 0.9833333333333333,
+      "f1": 0.9611650485436893
+    },
+    "without_leakage": {
+      "accuracy": 0.8229166666666666,
+      "f1": 0.5142857142857142
+    }
+  },
+  "grid_search": [
+    {
+      "model": "LogisticRegression",
+      "best_parameters": "{\"model__C\": 100}",
+      "mean_cv_f1": 0.5073073164050608,
+      "std_cv_f1": 0.03516537029933597
+    },
+    {
+      "model": "RandomForest",
+      "best_parameters": "{\"model__max_depth\": 8, \"model__max_features\": 5, \"model__n_estimators\": 100}",
+      "mean_cv_f1": 0.43854471624586566,
+      "std_cv_f1": 0.06136482318502486
+    }
+  ],
+  "validation_by_model": {
+    "LogisticRegression": {
+      "threshold": 0.2,
+      "tn": 265,
+      "fp": 112,
+      "fn": 19,
+      "tp": 84,
+      "accuracy": 0.7270833333333333,
+      "precision": 0.42857142857142855,
+      "recall": 0.8155339805825242,
+      "f1": 0.5618729096989966,
+      "business_cost_inr": 56400
+    },
+    "RandomForest": {
+      "threshold": 0.3,
+      "tn": 308,
+      "fp": 69,
+      "fn": 27,
+      "tp": 76,
+      "accuracy": 0.8,
+      "precision": 0.5241379310344828,
+      "recall": 0.7378640776699029,
+      "f1": 0.6129032258064516,
+      "business_cost_inr": 53100
+    }
+  },
+  "test_by_model": {
+    "LogisticRegression": {
+      "threshold": 0.2,
+      "tn": 275,
+      "fp": 102,
+      "fn": 17,
+      "tp": 86,
+      "accuracy": 0.7520833333333333,
+      "precision": 0.4574468085106383,
+      "recall": 0.8349514563106796,
+      "f1": 0.5910652920962199,
+      "business_cost_inr": 51000
+    },
+    "RandomForest": {
+      "threshold": 0.3,
+      "tn": 310,
+      "fp": 67,
+      "fn": 29,
+      "tp": 74,
+      "accuracy": 0.8,
+      "precision": 0.524822695035461,
+      "recall": 0.7184466019417476,
+      "f1": 0.6065573770491803,
+      "business_cost_inr": 54900
+    }
+  }
 }

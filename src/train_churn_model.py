@@ -263,114 +263,57 @@ def main():
     print("Test:", len(test_idx), "Churned:", int(y_test.sum()))
 
     # ---------------------------------------------------------
-    # 3. LEAKAGE EXPERIMENT
+    # 3. LEAKAGE EXPERIMENT (all features, with and without the leaks)
     # ---------------------------------------------------------
 
     print("\nLEAKAGE EXPERIMENT")
 
-    leakage_columns = [
-        "closure_request_logged",
-        "next_cycle_recharge_inr",
-    ]
-
-    missing_leakage = (
-        set(leakage_columns) - set(subscribers.columns)
+    leak_numeric = ["next_cycle_recharge_inr"]
+    leak_categorical = ["closure_request_logged"]
+    leaked = df.merge(
+        subscribers[["subscriber_id"] + leak_numeric + leak_categorical],
+        on="subscriber_id",
+        how="left",
     )
 
-    if missing_leakage:
-        raise ValueError(
-            "The raw subscribers.csv is missing leakage experiment "
-            f"columns: {sorted(missing_leakage)}"
+    leakage_results = {}
+    for label, numeric, categorical in [
+        ("with_leakage", NUMERIC_FEATURES + leak_numeric,
+         CATEGORICAL_FEATURES + leak_categorical),
+        ("without_leakage", NUMERIC_FEATURES, CATEGORICAL_FEATURES),
+    ]:
+        pipe = build_pipeline(
+            RandomForestClassifier(n_estimators=100, random_state=SEED),
+            numeric,
+            categorical,
         )
+        pipe.fit(leaked.iloc[train_idx][numeric + categorical], y_train)
+        pred = pipe.predict(leaked.iloc[val_idx][numeric + categorical])
+        leakage_results[label] = {
+            "accuracy": float(accuracy_score(y_val, pred)),
+            "f1": float(f1_score(y_val, pred)),
+        }
+        print(label, leakage_results[label])
 
-    leakage_data = subscribers[
-        ["subscriber_id"] + leakage_columns
-    ].copy()
+    # ---------------------------------------------------------
+    # PREPROCESSOR CHECK (fitted on training rows only)
+    # ---------------------------------------------------------
 
-    leakage_data["subscriber_id"] = (
-        leakage_data["subscriber_id"].astype(str)
-    )
+    preprocessor = build_preprocessor(NUMERIC_FEATURES, CATEGORICAL_FEATURES)
+    transformed = preprocessor.fit_transform(X_train)
+    numeric_steps = preprocessor.named_transformers_["num"]
+    age_position = NUMERIC_FEATURES.index("age")
+    tenure_position = NUMERIC_FEATURES.index("tenure_months")
+    assert not np.isnan(transformed).any()
 
-    leakage_data["next_cycle_recharge_inr"] = pd.to_numeric(
-        leakage_data["next_cycle_recharge_inr"],
-        errors="coerce",
-    )
-
-    leakage_data["closure_request_logged"] = (
-        leakage_data["closure_request_logged"]
-        .fillna("Missing")
-        .astype(str)
-    )
-
-    leakage_data = (
-        df[["subscriber_id", "churned"]]
-        .merge(leakage_data, on="subscriber_id", how="left")
-    )
-
-    leakage_X = leakage_data[
-        leakage_columns
-    ].copy()
-
-    leakage_numeric = ["next_cycle_recharge_inr"]
-    leakage_categorical = ["closure_request_logged"]
-
-    # This comparison uses training and validation only.
-    leakage_pipe = build_pipeline(
-        RandomForestClassifier(
-            n_estimators=100,
-            random_state=SEED,
-        ),
-        leakage_numeric,
-        leakage_categorical,
-    )
-
-    leakage_pipe.fit(
-        leakage_X.iloc[train_idx],
-        y_train,
-    )
-
-    leakage_pred = leakage_pipe.predict(
-        leakage_X.iloc[val_idx]
-    )
-
-    leakage_f1 = f1_score(
-        y_val,
-        leakage_pred,
-        zero_division=0,
-    )
-
-    clean_reference = build_pipeline(
-        RandomForestClassifier(
-            n_estimators=100,
-            random_state=SEED,
-        ),
-        NUMERIC_FEATURES,
-        CATEGORICAL_FEATURES,
-    )
-
-    clean_reference.fit(X_train, y_train)
-
-    clean_reference_pred = clean_reference.predict(X_val)
-
-    clean_reference_f1 = f1_score(
-        y_val,
-        clean_reference_pred,
-        zero_division=0,
-    )
-
-    print(
-        "With leakage columns - validation F1:",
-        round(leakage_f1, 4),
-    )
-    print(
-        "Without leakage columns - validation F1:",
-        round(clean_reference_f1, 4),
-    )
-
-    print(
-        "Leakage columns excluded from the final model:",
-        leakage_columns,
-    )
+    preprocessing = {
+        "output_columns": int(transformed.shape[1]),
+        "median_age": float(numeric_steps.named_steps["imputer"].statistics_[age_position]),
+        "scaler_mean_tenure": float(numeric_steps.named_steps["scaler"].mean_[tenure_position]),
+        "full_data_mean_tenure": float(X["tenure_months"].mean()),
+        "missing_after_transform": int(np.isnan(transformed).sum()),
+    }
+    print("\nPREPROCESSING", preprocessing)
 
     # ---------------------------------------------------------
     # 4. BASELINE AND MODEL COMPARISONS
@@ -556,6 +499,10 @@ def main():
 
     rf_search.fit(X_train, y_train)
 
+    n_combinations = len(rf_search.cv_results_["params"])
+    print("Random forest combinations:", n_combinations,
+          "model fits:", n_combinations * cv.get_n_splits())
+
     search_results = []
 
     for name, search in [
@@ -687,101 +634,53 @@ def main():
     print("Offer-all test cost:", offer_all_cost)
 
     # ---------------------------------------------------------
-    # 8. FEATURE IMPORTANCE
+    # 8. EXPLAIN BOTH TUNED MODELS
     # ---------------------------------------------------------
 
-    print("\nFEATURE IMPORTANCE")
+    rf_best = rf_search.best_estimator_
+    importance = pd.DataFrame({
+        "feature": get_feature_names(rf_best),
+        "importance": rf_best.named_steps["model"].feature_importances_,
+    }).sort_values("importance", ascending=False)
+    importance.to_csv(OUT / "feature_importance.csv", index=False)
+    print("\nRANDOM FOREST TOP FEATURES")
+    print(importance.head(5).to_string(index=False))
 
-    transformed_names = get_feature_names(selected_pipeline)
-    model = selected_pipeline.named_steps["model"]
+    lr_best = lr_search.best_estimator_
+    coefficients = pd.DataFrame({
+        "feature": get_feature_names(lr_best),
+        "coefficient": lr_best.named_steps["model"].coef_[0],
+    })
+    coefficients.to_csv(OUT / "feature_coefficients.csv", index=False)
+    print("\nLOGISTIC REGRESSION COEFFICIENTS")
+    print(coefficients.to_string(index=False))
 
-    importance_rows = []
-
-    if hasattr(model, "feature_importances_"):
-        values = model.feature_importances_
-
-        for name, value in zip(transformed_names, values):
-            importance_rows.append({
-                "feature": name,
-                "importance": float(value),
-            })
-
-        importance_table = pd.DataFrame(
-            importance_rows
-        ).sort_values(
-            "importance",
-            ascending=False,
+    # Test results of both tuned models at their validation thresholds
+    both_on_test = {}
+    for name, result in validation_results.items():
+        both_on_test[name] = metrics_at_threshold(
+            y_test,
+            result["pipeline"].predict_proba(X_test)[:, 1],
+            result["threshold"],
         )
-
-        print("\nRandom Forest feature importance:")
-        print(importance_table.head(15).to_string(index=False))
-
-        importance_table.to_csv(
-            OUT / "feature_importance.csv",
-            index=False,
-        )
-
-    elif hasattr(model, "coef_"):
-        values = model.coef_[0]
-
-        for name, value in zip(transformed_names, values):
-            importance_rows.append({
-                "feature": name,
-                "coefficient": float(value),
-            })
-
-        coefficient_table = pd.DataFrame(
-            importance_rows
-        ).sort_values(
-            "coefficient",
-            key=lambda column: column.abs(),
-            ascending=False,
-        )
-
-        print("\nLogistic Regression coefficients:")
-        print(coefficient_table.head(15).to_string(index=False))
-
-        coefficient_table.to_csv(
-            OUT / "feature_coefficients.csv",
-            index=False,
-        )
+        print("TEST", name, both_on_test[name])
 
     # ---------------------------------------------------------
     # 9. SAVE MODEL AND TEST SCORES
     # ---------------------------------------------------------
 
     model_path = OUT / "churn_model.joblib"
+    joblib.dump(selected_pipeline, model_path)
+    reloaded = joblib.load(model_path)
 
-    joblib.dump(
-        {
-            "pipeline": selected_pipeline,
-            "threshold": selected_threshold,
-            "selected_model": selected_name,
-            "numeric_features": NUMERIC_FEATURES,
-            "categorical_features": CATEGORICAL_FEATURES,
-            "false_negative_cost": FALSE_NEGATIVE_COST,
-            "false_positive_cost": FALSE_POSITIVE_COST,
-        },
-        model_path,
-    )
-
-    # Verify that the saved pipeline reproduces test probabilities.
-    loaded = joblib.load(model_path)
-
-    reloaded_probabilities = loaded["pipeline"].predict_proba(
-        X_test
-    )[:, 1]
-
-    if not np.allclose(
-        test_probabilities,
-        reloaded_probabilities,
-        atol=1e-12,
+    if not np.array_equal(
+        selected_pipeline.predict(X_test), reloaded.predict(X_test)
+    ) or not np.allclose(
+        test_probabilities, reloaded.predict_proba(X_test)[:, 1], rtol=0, atol=1e-12
     ):
-        raise AssertionError(
-            "Reloaded model predictions do not match."
-        )
+        raise AssertionError("Reloaded model predictions do not match.")
 
-    print("Reloaded model predictions verified.")
+    print("Reloaded model reproduces the test predictions.")
 
     test_scores = pd.DataFrame({
         "subscriber_id": subscriber_ids.iloc[test_idx].values,
@@ -809,6 +708,13 @@ def main():
         "no_action_test_cost_inr": no_action_cost,
         "offer_all_test_cost_inr": offer_all_cost,
         "test_probabilities_reload_verified": True,
+        "preprocessing": preprocessing,
+        "leakage_experiment": leakage_results,
+        "grid_search": search_results,
+        "validation_by_model": {
+            k: v["metrics"] for k, v in validation_results.items()
+        },
+        "test_by_model": both_on_test,
     }
 
     (OUT / "churn_metrics.json").write_text(

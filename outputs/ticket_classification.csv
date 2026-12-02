@@ -38,7 +38,7 @@ T0037,signal,signal,signal
 T0038,cancellation,cancellation,cancellation
 T0039,cancellation,cancellation,cancellation
 T0040,plan_change,plan_change,plan_change
-T0041,plan_change,billing,plan_change
+T0041,plan_change,billing,billing
 T0042,cancellation,signal,cancellation
 T0043,billing,billing,billing
 T0044,plan_change,plan_change,plan_change
@@ -90,7 +90,7 @@ T0090,plan_change,plan_change,plan_change
 T0091,billing,billing,billing
 T0092,billing,billing,billing
 T0093,signal,signal,signal
-T0094,cancellation,signal,cancellation
+T0094,cancellation,signal,signal
 T0095,signal,signal,signal
 T0096,billing,plan_change,billing
 T0097,billing,plan_change,billing
@@ -105,7 +105,7 @@ T0106,billing,billing,billing
 T0107,signal,signal,signal
 T0108,plan_change,signal,plan_change
 T0109,plan_change,plan_change,plan_change
-T0110,signal,signal,signal
+T0110,signal,signal,cancellation
 T0111,signal,signal,signal
 T0112,cancellation,signal,cancellation
 T0113,signal,signal,signal
@@ -131,7 +131,7 @@ T0132,signal,signal,signal
 T0133,billing,billing,billing
 T0134,cancellation,cancellation,cancellation
 T0135,billing,billing,billing
-T0136,signal,signal,signal
+T0136,signal,signal,cancellation
 T0137,cancellation,signal,cancellation
 T0138,billing,billing,billing
 T0139,plan_change,plan_change,plan_change

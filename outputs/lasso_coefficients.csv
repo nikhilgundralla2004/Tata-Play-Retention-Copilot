@@ -1,8 +1,8 @@
 feature,coefficient,zeroed_by_lasso
-monthly_recharge_inr,269.3756251902228,False
+monthly_recharge_inr,269.5999891850186,False
 tenure_months,0.0,True
-hours_watched_per_week,0.0,True
-hd_hours_per_week,30.86818307315764,False
-sports_hours_per_week,23.703572944738816,False
+hours_watched_per_week,-0.0,True
+hd_hours_per_week,30.980261110443283,False
+sports_hours_per_week,23.86718782712859,False
 channels_watched,0.0,True
-support_calls_90d,-0.5045101100925214,False
+support_calls_90d,-0.930925838638479,False

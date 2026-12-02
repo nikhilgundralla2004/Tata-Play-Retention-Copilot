@@ -7,13 +7,10 @@ import joblib
 import numpy as np
 import pandas as pd
 
-from sklearn.compose import ColumnTransformer
-from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LinearRegression, Ridge, Lasso
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import (
     GridSearchCV,
-    KFold,
     cross_val_score,
     train_test_split,
 )
@@ -48,24 +45,10 @@ ALPHAS = [
 
 
 def make_pipeline(model):
-    """Create a numeric imputation and scaling pipeline for a regression model."""
-
-    preprocess = ColumnTransformer(
-        transformers=[
-            (
-                "numeric",
-                Pipeline([
-                    ("imputer", SimpleImputer(strategy="median")),
-                    ("scaler", StandardScaler()),
-                ]),
-                SPEND_FEATURES,
-            )
-        ],
-        remainder="drop",
-    )
+    """StandardScaler followed by the regression model."""
 
     return Pipeline([
-        ("preprocess", preprocess),
+        ("scaler", StandardScaler()),
         ("model", model),
     ])
 
@@ -157,11 +140,7 @@ def main():
     print("Training rows:", len(X_train))
     print("Test rows:", len(X_test))
 
-    cv = KFold(
-        n_splits=5,
-        shuffle=True,
-        random_state=SEED,
-    )
+    cv = 5
 
     # ---------------------------------------------------------
     # 3. LINEAR REGRESSION BASELINE
@@ -358,10 +337,8 @@ def main():
     print("Ridge alpha=30 hours coefficient std:", round(ridge_std, 6))
 
     # ---------------------------------------------------------
-    # 8. REFIT BEST RIDGE ON ALL ELIGIBLE SUBSCRIBERS
+    # 8. PREDICT WITH THE BEST RIDGE (fitted on training rows)
     # ---------------------------------------------------------
-
-    best_ridge.fit(X_eligible, y_eligible)
 
     # Predict next-cycle recharge for every subscriber, including churned.
     all_recharge_predictions = np.maximum(
@@ -378,8 +355,7 @@ def main():
     # 9. RE-SCORE THE PART B TEST SUBSCRIBERS
     # ---------------------------------------------------------
 
-    churn_bundle = joblib.load(CHURN_MODEL)
-    churn_pipeline = churn_bundle["pipeline"]
+    churn_pipeline = joblib.load(CHURN_MODEL)
 
     # Preserve the exact feature order used by the Part B pipeline.
     churn_X_all = features.drop(

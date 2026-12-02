@@ -9,17 +9,11 @@ __pycache__/
 # IDE and operating system
 .vscode/
 .DS_Store
-
-# Temporary files
 *.log
-# Generated database and intermediate data
-data/*.db
+
+# Rebuilt by feature_engineering.py
 data/clean/churn_features.csv
 
-# Trained model artifacts
-outputs/*.joblib
-
-# Python environment files
+# Secrets
 .env
 .env.*
-!.env.example
