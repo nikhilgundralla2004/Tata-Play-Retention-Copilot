@@ -15,7 +15,7 @@ All data is synthetic and fictional. Every language-model call uses the supplied
 
 ## Reproduce
 
-Python 3.11 or 3.12. Run from the repository root (Windows PowerShell shown; on macOS or Linux activate with `source venv/bin/activate`). The first run of step 14 downloads the embedding model once.
+Python 3.12 (tested with 3.12.10). Run from the repository root (Windows PowerShell shown; on macOS or Linux activate with `source venv/bin/activate`). The first run of step 14 downloads the embedding model once.
 
 1. `python -m venv venv`
 2. `.\venv\Scripts\Activate.ps1`
